@@ -20,7 +20,7 @@ window.DL = window.DL || {};
     document.body.setAttribute("data-theme", s.theme === "dark" ? "dark" : "light");
     document.body.classList.toggle("reduce-motion", !!s.reduceMotion);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", s.theme === "dark" ? "#15202b" : "#58cc02");
+    if (meta) meta.setAttribute("content", s.theme === "dark" ? "#0f172a" : "#22c55e");
   }
 
   function toast(msg) {
@@ -107,6 +107,7 @@ window.DL = window.DL || {};
   function back(fallbackScreen, fromPopState) {
     if (DL.ui.modal) {
       DL.ui.modal = null;
+      if (fromPopState && navStack.length === 0) pushBrowserState("guard");
       render();
       return true;
     }
@@ -117,6 +118,7 @@ window.DL = window.DL || {};
       DL.aiSession = null;
       var prevAi = navStack.pop() || fallbackScreen || "speak";
       go(prevAi, { fromBack: true });
+      if (fromPopState && navStack.length === 0) pushBrowserState("guard");
       return true;
     }
 
@@ -124,22 +126,25 @@ window.DL = window.DL || {};
       if (DL.lesson && DL.lesson.quit) DL.lesson.quit(true);
       var prevLesson = navStack.pop() || fallbackScreen || "home";
       go(prevLesson, { fromBack: true });
+      if (fromPopState && navStack.length === 0) pushBrowserState("guard");
       return true;
     }
 
     if (s === "placement") {
       var p = DL.ui.placement;
-      if (p && p.done) { p.done = false; render(); return true; }
-      if (p && p.idx > 0) { p.idx--; p.answered = false; p.selected = null; render(); return true; }
+      if (p && p.done) { p.done = false; if (fromPopState) pushBrowserState("guard"); render(); return true; }
+      if (p && p.idx > 0) { p.idx--; p.answered = false; p.selected = null; if (fromPopState) pushBrowserState("guard"); render(); return true; }
       go("levelPick", { fromBack: true });
+      if (fromPopState) pushBrowserState("guard");
       return true;
     }
-    if (s === "levelPick") { go("goal", { fromBack: true }); return true; }
-    if (s === "goal") { go("welcome", { fromBack: true }); return true; }
+    if (s === "levelPick") { go("goal", { fromBack: true }); if (fromPopState) pushBrowserState("guard"); return true; }
+    if (s === "goal") { go("welcome", { fromBack: true }); if (fromPopState) pushBrowserState("guard"); return true; }
 
     if (navStack.length > 0) {
       var prev = navStack.pop();
       go(prev, { fromBack: true });
+      if (fromPopState && navStack.length === 0) pushBrowserState("guard");
       return true;
     }
 
@@ -201,16 +206,25 @@ window.DL = window.DL || {};
     }, 50);
   }
 
-  function speakAiReply(text) {
-    if (!DL.aiSession || !text) return;
+  function speakAiReply(reply) {
+    if (!DL.aiSession || !reply) return;
     var sess = DL.aiSession;
     if (!sess.liveVoice && !DL.store.state.settings.autoAudio) return;
+
+    var enText = typeof reply === "string" ? reply : (reply.en || "");
+    var coachText = (typeof reply === "object" && reply.coachKo) ? String(reply.coachKo).trim() : "";
+    if (!enText) return;
+
+    var spokenText = (sess.tutorMode !== false && coachText && DL.speech.geminiAvailable && DL.speech.geminiAvailable())
+      ? (enText + "\n\n" + coachText)
+      : enText;
 
     sess.speakingAi = true;
     render();
 
-    DL.speech.say(text, {
+    DL.speech.say(spokenText, {
       preferGemini: true,
+      fallbackText: enText,
       onend: function () {
         if (!DL.aiSession || DL.aiSession !== sess) return;
         sess.speakingAi = false;
@@ -302,7 +316,10 @@ window.DL = window.DL || {};
       : (scenarioOrId === "unit-focus" || scenarioOrId === "review-focus")
         ? DL.gemini.createAdaptiveScenario(scenarioOrId)
         : (scenarios.filter(function (s) { return s.id === scenarioOrId; })[0] || scenarios[0]);
-    var initPrompt = "Let's start our conversation! Please introduce yourself and kick off stage 1.";
+    var tutorOn = opts.tutorMode !== undefined ? !!opts.tutorMode : (DL.store.state.settings.aiTutorMode !== false);
+    var initPrompt = tutorOn
+      ? "Let's start our 1:1 English coaching session! Greet me warmly in English, explain one key grammar rule or pattern for this topic in Korean inside 'coachKo', and invite me to reply using it."
+      : "Let's start our conversation! Please introduce yourself and kick off stage 1.";
     recordReturnScreen();
     DL.aiSession = {
       scenario: scen,
@@ -314,6 +331,7 @@ window.DL = window.DL || {};
       lastPrompt: initPrompt,
       draft: "",
       mic: "idle",
+      tutorMode: tutorOn,
       liveVoice: !!opts.liveVoice,
       speakingAi: false,
       livePaused: false
@@ -331,13 +349,14 @@ window.DL = window.DL || {};
           role: "model",
           en: res.data.en,
           ko: res.data.ko,
+          coachKo: res.data.coachKo || null,
           correction: res.data.correction,
           suggestedReplies: res.data.suggestedReplies,
           showKo: false
         });
         render();
         scrollAiChat();
-        speakAiReply(res.data.en);
+        speakAiReply(res.data);
       } else {
         DL.aiSession.error = res.message || "답변을 불러오지 못했습니다.";
         toast(DL.aiSession.error);
@@ -380,13 +399,14 @@ window.DL = window.DL || {};
           role: "model",
           en: res.data.en,
           ko: res.data.ko,
+          coachKo: res.data.coachKo || null,
           correction: res.data.correction,
           suggestedReplies: res.data.suggestedReplies,
           showKo: false
         });
         render();
         scrollAiChat();
-        speakAiReply(res.data.en);
+        speakAiReply(res.data);
       } else {
         DL.aiSession.error = res.message || "Gemini 응답 실패";
         toast(DL.aiSession.error);
@@ -407,9 +427,14 @@ window.DL = window.DL || {};
         back();
         return;
 
-      case "say":
-        DL.speech.say(ds.text, { rate: ds.slow ? 0.62 : undefined });
+      case "say": {
+        var inAiContext = DL.ui.screen === "aichat" || DL.ui.screen === "speak" || (DL.ui.modal && DL.ui.modal.type === "aiHistory") || ds.ai === "1";
+        DL.speech.say(ds.text, {
+          rate: ds.slow ? 0.62 : undefined,
+          preferGemini: inAiContext
+        });
         return;
+      }
 
       case "modal:close":
         DL.ui.modal = null;
@@ -618,6 +643,23 @@ window.DL = window.DL || {};
           return;
         }
         startAiMic();
+        return;
+      }
+
+      case "ai:toggle-tutor-default": {
+        var nextTutor = !(DL.store.state.settings.aiTutorMode !== false);
+        DL.store.setSetting("aiTutorMode", nextTutor);
+        toast(nextTutor ? "👩‍🏫 1:1 강사 코칭 모드가 켜졌어요. (한국어 문법 설명 + 대화 제안)" : "💬 원어민 자유 프리토킹 모드로 전환했어요.");
+        render();
+        return;
+      }
+
+      case "ai:toggle-tutor": {
+        if (!DL.aiSession) return;
+        DL.aiSession.tutorMode = !(DL.aiSession.tutorMode !== false);
+        DL.store.setSetting("aiTutorMode", DL.aiSession.tutorMode);
+        toast(DL.aiSession.tutorMode ? "👩‍🏫 다음 답변부터 1:1 강사가 문법 규칙과 함께 대화를 이끌어 줍니다." : "💬 다음 답변부터 원어민 자유 프리토킹으로 진행합니다.");
+        render();
         return;
       }
 
@@ -1016,7 +1058,7 @@ window.DL = window.DL || {};
       return;
     }
 
-    if (DL.ui.screen === "practice" && e.target && e.target.id === "aiCustomTopic" && e.key === "Enter" && !e.isComposing && !DL.ui.modal) {
+    if (DL.ui.screen === "speak" && e.target && e.target.id === "aiCustomTopic" && e.key === "Enter" && !e.isComposing && !DL.ui.modal) {
       e.preventDefault();
       handle("ai:start-custom", {});
       return;
